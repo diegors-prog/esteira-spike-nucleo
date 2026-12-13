@@ -1,0 +1,20 @@
+name: Localiza o núcleo
+description: Devolve a pasta do núcleo da esteira no commit em uso (via uses $/) e a versão gravada nele.
+outputs:
+  pasta:
+    description: Pasta raiz do núcleo no runner
+    value: ${{ steps.l.outputs.pasta }}
+  versao:
+    description: Conteúdo do arquivo VERSAO do núcleo
+    value: ${{ steps.l.outputs.versao }}
+runs:
+  using: composite
+  steps:
+    - id: l
+      shell: bash
+      run: |
+        pasta=$(cd "$GITHUB_ACTION_PATH/../.." && pwd)
+        versao=$(cat "$pasta/VERSAO")
+        echo "pasta=$pasta" >> "$GITHUB_OUTPUT"
+        echo "versao=$versao" >> "$GITHUB_OUTPUT"
+        echo "núcleo em $pasta, versão $versao"

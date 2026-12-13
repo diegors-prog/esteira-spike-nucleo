@@ -1,0 +1,124 @@
+name: Esteira spike · obra (núcleo)
+
+# Repositório descartável de teste (spike). Workflow reutilizável chamado por outro repositório, fixado no SHA de uma
+# tag. Prova: (a) a troca OIDC pelo token do app do Claude funciona quando o passo do Claude roda aqui, chamado de
+# outro repositório, com o chamador preso numa versão antiga; (b) os arquivos do núcleo chegam na versão fixada
+# (uses: $/...); (c) o plugin do núcleo carrega com --plugin-dir e a skill roda em dontAsk.
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  obra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # comentário com o resultado no commit do chamador
+      id-token: write # troca OIDC pelo token do app do Claude
+    env:
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+    steps:
+      - name: Localiza o núcleo no commit fixado
+        id: nucleo
+        uses: $/acoes/localizar
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Isolamento (igual à esteira)
+        run: |
+          if command -v apt-get >/dev/null && command -v sudo >/dev/null; then
+            for i in 1 2 3; do
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat && break
+              sleep 5
+            done
+          fi
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && command -v sudo >/dev/null; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          bwrap --ro-bind / / --unshare-pid true
+
+      - name: Claude (troca OIDC e plugin do núcleo)
+        id: claude
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: github-actions[bot]
+          additional_permissions: |
+            actions: read
+          prompt: /esteira-ci:triar
+          claude_args: |
+            --model haiku
+            --max-turns 4
+            --permission-mode dontAsk
+            --plugin-dir ${{ steps.nucleo.outputs.pasta }}/runtime
+            --allowedTools "Skill(esteira-ci:triar)"
+
+      # O action pula em silêncio quando a validação do workflow falha (passo verde, saídas vazias): o relato e a
+      # conferência abaixo olham a saída conclusion, não a cor do passo.
+      - name: Relata no commit do chamador
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ steps.nucleo.outputs.versao }}
+          PASTA: ${{ steps.nucleo.outputs.pasta }}
+          CONCLUSAO: ${{ steps.claude.outputs.conclusion }}
+          DESFECHO: ${{ steps.claude.outcome }}
+          EXECUCAO: ${{ steps.claude.outputs.execution_file }}
+          WF_SHA: ${{ job.workflow_sha }}
+          WF_REF: ${{ job.workflow_ref }}
+          CHAMADOR_REF: ${{ github.workflow_ref }}
+          ATOR: ${{ github.actor }}
+          EVENTO: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          e = os.environ
+          resposta, negacoes = '', []
+          caminho = e.get('EXECUCAO') or ''
+          if caminho and os.path.exists(caminho):
+              try:
+                  dados = json.load(open(caminho))
+                  mensagens = dados if isinstance(dados, list) else dados.get('messages', [])
+                  for m in mensagens:
+                      if isinstance(m, dict) and m.get('type') == 'result':
+                          resposta = str(m.get('result') or '')[:300]
+                          negacoes = m.get('permission_denials') or []
+              except Exception as erro:
+                  resposta = f'(não li o arquivo de execução: {type(erro).__name__})'
+          corpo = '\n'.join([
+              '### spike: obra chamada do núcleo',
+              f"evento: {e.get('EVENTO')} | ator: {e.get('ATOR')}",
+              f"workflow do chamador: {e.get('CHAMADOR_REF')}",
+              f"workflow do núcleo: {e.get('WF_REF')} | sha: {e.get('WF_SHA')}",
+              f"núcleo localizado: {e.get('PASTA')} | versão: {e.get('VERSAO')}",
+              f"passo do Claude: {e.get('DESFECHO')} | conclusion: {e.get('CONCLUSAO') or '(vazia: o action pulou?)'}",
+              f"resposta do Claude: {resposta or '(nenhuma)'}",
+              f"negações: {json.dumps(negacoes, ensure_ascii=False)[:500]}",
+          ])
+          url = f"https://api.github.com/repos/{e['GITHUB_REPOSITORY']}/commits/{e['GITHUB_SHA']}/comments"
+          req = urllib.request.Request(url, data=json.dumps({'body': corpo}).encode(), method='POST', headers={
+              'Authorization': f"Bearer {e['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'})
+          try:
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  print('comentário publicado:', r.status)
+          except Exception as erro:
+              print('não consegui comentar:', type(erro).__name__, getattr(erro, 'code', ''))
+          print(corpo)
+          PY
+
+      - name: Falha se o Claude não rodou de verdade
+        if: always()
+        env:
+          CONCLUSAO: ${{ steps.claude.outputs.conclusion }}
+        run: |
+          if [ "$CONCLUSAO" != success ]; then
+            echo "::error::o Claude não rodou (o action pulou pela validação do workflow ou falhou)"
+            exit 1
+          fi
