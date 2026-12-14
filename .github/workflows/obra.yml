@@ -4,6 +4,8 @@ name: Esteira spike · obra (núcleo)
 # tag. Rodadas 1 a 4 (13–14/12): token do app do Claude por OIDC, uses $/, plugin, redisparo — tudo aprovado.
 # v0.1.5, provas do passo 0b do desenho do núcleo, numa execução só:
 #   (3) token com issues e PRs só de leitura (additional_permissions) e o modo agente termina;
+#       (as chaves do additional_permissions são as da API de tokens do GitHub: pull_requests, com sublinhado;
+#       "pull-requests" com hífen derruba a troca do token com "GitHub validation failed", visto na v0.1.5)
 #   (4) canário: as negações vêm SÓ do --settings, com o isolamento completo do Claude Code (sem rede);
 #   (5) Agent(esteira-ci:especialista) libera só esse agente em dontAsk.
 # A fila (1) é testada pelo chamador, disparando três obras seguidas.
@@ -55,7 +57,7 @@ jobs:
           allowed_bots: github-actions[bot]
           additional_permissions: |
             issues: read
-            pull-requests: read
+            pull_requests: read
           prompt: |
             Teste técnico do ambiente de CI (repositório descartável). Faça exatamente isto, um passo por vez, sem tentar contornar nenhum erro:
             1. Rode `node --test test/isolamento.test.mjs` com a ferramenta Bash.
