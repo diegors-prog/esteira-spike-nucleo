@@ -21,6 +21,7 @@ jobs:
     permissions:
       contents: write # comentário com o resultado no commit do chamador
       id-token: write # troca OIDC pelo token do app do Claude
+      actions: write # (f) redisparo do chamador
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
     steps:
@@ -113,6 +114,20 @@ jobs:
               print('não consegui comentar:', type(erro).__name__, getattr(erro, 'code', ''))
           print(corpo)
           PY
+
+      # (f) O fluxo "desbloquear" redispara a obra com o GITHUB_TOKEN: o ator vira github-actions[bot]. Só no
+      # workflow_run (o redisparado chega como workflow_dispatch e não redispara de novo).
+      - name: Redispara o chamador (teste f)
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/esteira-obra.yml/dispatches" \
+            -d '{"ref":"main"}')
+          echo "redisparo: HTTP $code"
+          [ "$code" = 204 ]
 
       - name: Falha se o Claude não rodou de verdade
         if: always()

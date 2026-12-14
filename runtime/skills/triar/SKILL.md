@@ -5,4 +5,4 @@ description: Teste do spike da esteira. Responde só com o marcador da versão d
 
 Responda exatamente com esta linha, sem mais nada:
 
-SKILL-OK v0.1.2
+SKILL-OK v0.1.3
