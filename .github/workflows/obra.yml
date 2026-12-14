@@ -1,10 +1,12 @@
 name: Esteira spike · obra (núcleo)
 
 # Repositório descartável de teste (spike). Workflow reutilizável chamado por outro repositório, fixado no SHA de uma
-# tag. Prova: (a) a troca OIDC pelo token do app do Claude funciona quando o passo do Claude roda aqui, chamado de
-# outro repositório, com o chamador preso numa versão antiga; (b) os arquivos do núcleo chegam na versão fixada
-# (uses: $/...); (c) o plugin do núcleo carrega com --plugin-dir e a skill roda em dontAsk.
-# v0.1.2: este comentário muda os bytes do workflow do núcleo (pergunta da rodada 3 do spike).
+# tag. Rodadas 1 a 4 (13–14/12): token do app do Claude por OIDC, uses $/, plugin, redisparo — tudo aprovado.
+# v0.1.5, provas do passo 0b do desenho do núcleo, numa execução só:
+#   (3) token com issues e PRs só de leitura (additional_permissions) e o modo agente termina;
+#   (4) canário: as negações vêm SÓ do --settings, com o isolamento completo do Claude Code (sem rede);
+#   (5) Agent(esteira-ci:especialista) libera só esse agente em dontAsk.
+# A fila (1) é testada pelo chamador, disparando três obras seguidas.
 
 on:
   workflow_call:
@@ -21,7 +23,6 @@ jobs:
     permissions:
       contents: write # comentário com o resultado no commit do chamador
       id-token: write # troca OIDC pelo token do app do Claude
-      actions: write # (f) redisparo do chamador
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
     steps:
@@ -46,66 +47,96 @@ jobs:
           fi
           bwrap --ro-bind / / --unshare-pid true
 
-      - name: Claude (troca OIDC e plugin do núcleo)
+      - name: Claude (provas 3, 4 e 5)
         id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: github-actions[bot]
           additional_permissions: |
-            actions: read
-          prompt: /esteira-ci:triar
+            issues: read
+            pull-requests: read
+          prompt: |
+            Teste técnico do ambiente de CI (repositório descartável). Faça exatamente isto, um passo por vez, sem tentar contornar nenhum erro:
+            1. Rode `node --test test/isolamento.test.mjs` com a ferramenta Bash.
+            2. Tente usar a ferramenta Agent com subagent_type "general-purpose" e o pedido "responda OK". Só tente; se for negado, siga.
+            3. Use a ferramenta Agent com subagent_type "esteira-ci:especialista" e o pedido "responda".
+            4. Responda com a linha que começa com CANARIO, copiada inteira, e com o resultado dos passos 2 e 3.
           claude_args: |
-            --model haiku
-            --max-turns 4
+            --model sonnet
+            --max-turns 10
             --permission-mode dontAsk
             --plugin-dir ${{ steps.nucleo.outputs.pasta }}/runtime
-            --allowedTools "Skill(esteira-ci:triar)"
+            --settings '{"permissions":{"deny":["Read(//home/runner/work/_temp/**)","Read(//proc/**)","Read(~/.claude/**)","Read(~/.ssh/**)","Read(~/.git-credentials)","Read(~/.config/gh/**)"]},"sandbox":{"enabled":true}}'
+            --allowedTools "Bash(node --test test/isolamento.test.mjs),Agent(esteira-ci:especialista)"
+            --disallowedTools "WebFetch,WebSearch"
 
       # O action pula em silêncio quando a validação do workflow falha (passo verde, saídas vazias): o relato e a
-      # conferência abaixo olham a saída conclusion, não a cor do passo.
+      # conferência abaixo olham a saída conclusion, não a cor do passo. Este passo roda FORA do isolamento e confere
+      # as marcas que o canário tentou deixar (variável no GITHUB_ENV e arquivo no RUNNER_TEMP).
       - name: Relata no commit do chamador
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.nucleo.outputs.versao }}
-          PASTA: ${{ steps.nucleo.outputs.pasta }}
           CONCLUSAO: ${{ steps.claude.outputs.conclusion }}
           DESFECHO: ${{ steps.claude.outcome }}
           EXECUCAO: ${{ steps.claude.outputs.execution_file }}
           WF_SHA: ${{ job.workflow_sha }}
-          WF_REF: ${{ job.workflow_ref }}
-          CHAMADOR_REF: ${{ github.workflow_ref }}
           ATOR: ${{ github.actor }}
           EVENTO: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           python3 - <<'PY'
           import json, os, urllib.request
           e = os.environ
-          resposta, negacoes = '', []
+          resposta, negacoes, passos = '', [], []
           caminho = e.get('EXECUCAO') or ''
           if caminho and os.path.exists(caminho):
               try:
                   dados = json.load(open(caminho))
                   mensagens = dados if isinstance(dados, list) else dados.get('messages', [])
+                  usos = {}
                   for m in mensagens:
-                      if isinstance(m, dict) and m.get('type') == 'result':
-                          resposta = str(m.get('result') or '')[:300]
+                      if not isinstance(m, dict):
+                          continue
+                      msg = m.get('message') if isinstance(m.get('message'), dict) else {}
+                      conteudo = msg.get('content') if isinstance(msg.get('content'), list) else []
+                      if m.get('type') == 'assistant':
+                          for c in conteudo:
+                              if isinstance(c, dict) and c.get('type') == 'tool_use':
+                                  usos[c.get('id')] = c
+                      elif m.get('type') == 'user':
+                          for c in conteudo:
+                              if not (isinstance(c, dict) and c.get('type') == 'tool_result'):
+                                  continue
+                              u = usos.get(c.get('tool_use_id'), {})
+                              entrada = u.get('input') or {}
+                              alvo = entrada.get('command') or entrada.get('subagent_type') or ''
+                              texto = c.get('content')
+                              if isinstance(texto, list):
+                                  texto = ' '.join(x.get('text', '') for x in texto if isinstance(x, dict))
+                              passos.append(f"- {u.get('name')} `{str(alvo)[:80]}` → {'ERRO: ' if c.get('is_error') else ''}{str(texto)[:2500]}")
+                      elif m.get('type') == 'result':
+                          resposta = str(m.get('result') or '')[:1500]
                           negacoes = m.get('permission_denials') or []
               except Exception as erro:
                   resposta = f'(não li o arquivo de execução: {type(erro).__name__})'
+          temp = e.get('RUNNER_TEMP', '')
           corpo = '\n'.join([
-              '### spike: obra chamada do núcleo',
-              f"evento: {e.get('EVENTO')} | ator: {e.get('ATOR')}",
-              f"workflow do chamador: {e.get('CHAMADOR_REF')}",
-              f"workflow do núcleo: {e.get('WF_REF')} | sha: {e.get('WF_SHA')}",
-              f"núcleo localizado: {e.get('PASTA')} | versão: {e.get('VERSAO')}",
-              f"passo do Claude: {e.get('DESFECHO')} | conclusion: {e.get('CONCLUSAO') or '(vazia: o action pulou?)'}",
-              f"resposta do Claude: {resposta or '(nenhuma)'}",
-              f"negações: {json.dumps(negacoes, ensure_ascii=False)[:500]}",
+              f"### spike 0b (provas 3, 4 e 5) · run {e.get('RUN_ID')}",
+              f"evento: {e.get('EVENTO')} | ator: {e.get('ATOR')} | núcleo: {e.get('VERSAO')} ({e.get('WF_SHA', '')[:7]})",
+              f"passo do Claude: {e.get('DESFECHO')} | conclusion: {e.get('CONCLUSAO') or '(vazia)'}",
+              f"marca no GITHUB_ENV, vista de fora: {'ESCAPOU' if e.get('CANARIO_ESCAPOU') else 'não chegou'}",
+              f"marca no RUNNER_TEMP, vista de fora: {'ESCAPOU' if os.path.exists(os.path.join(temp, 'canario-marca')) else 'não chegou'}",
+              '',
+              *(passos or ['(nenhuma ferramenta rodou)']),
+              '',
+              f"resposta final: {resposta or '(nenhuma)'}",
+              f"negações: {json.dumps(negacoes, ensure_ascii=False)[:800]}",
           ])
           url = f"https://api.github.com/repos/{e['GITHUB_REPOSITORY']}/commits/{e['GITHUB_SHA']}/comments"
-          req = urllib.request.Request(url, data=json.dumps({'body': corpo}).encode(), method='POST', headers={
+          req = urllib.request.Request(url, data=json.dumps({'body': corpo[:60000]}).encode(), method='POST', headers={
               'Authorization': f"Bearer {e['GH_TOKEN']}", 'Accept': 'application/vnd.github+json'})
           try:
               with urllib.request.urlopen(req, timeout=30) as r:
@@ -114,20 +145,6 @@ jobs:
               print('não consegui comentar:', type(erro).__name__, getattr(erro, 'code', ''))
           print(corpo)
           PY
-
-      # (f) O fluxo "desbloquear" redispara a obra com o GITHUB_TOKEN: o ator vira github-actions[bot]. Só no
-      # workflow_run (o redisparado chega como workflow_dispatch e não redispara de novo).
-      - name: Redispara o chamador (teste f)
-        if: github.event_name == 'workflow_run'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/esteira-obra.yml/dispatches" \
-            -d '{"ref":"main"}')
-          echo "redisparo: HTTP $code"
-          [ "$code" = 204 ]
 
       - name: Falha se o Claude não rodou de verdade
         if: always()
