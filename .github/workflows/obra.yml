@@ -4,6 +4,7 @@ name: Esteira spike · obra (núcleo)
 # tag. Prova: (a) a troca OIDC pelo token do app do Claude funciona quando o passo do Claude roda aqui, chamado de
 # outro repositório, com o chamador preso numa versão antiga; (b) os arquivos do núcleo chegam na versão fixada
 # (uses: $/...); (c) o plugin do núcleo carrega com --plugin-dir e a skill roda em dontAsk.
+# v0.1.2: este comentário muda os bytes do workflow do núcleo (pergunta da rodada 3 do spike).
 
 on:
   workflow_call:
